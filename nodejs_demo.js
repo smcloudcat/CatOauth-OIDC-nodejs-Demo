@@ -5,7 +5,7 @@
  * 运行：
  *   set CATOAUTH_CLIENT_ID=demo
  *   set CATOAUTH_REDIRECT_URI=http://127.0.0.1:8000/callback
- *   node examples/nodejs_demo.js
+ *   node nodejs_demo.js
  *
  * 对接须知（CatOauth 当前策略）：
  * 1. 公共客户端：无 client_secret，令牌请求表单里必须带 client_id。

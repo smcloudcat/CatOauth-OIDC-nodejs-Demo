@@ -1,37 +1,37 @@
-# OIDC 用户登录系统 (Node.js 版本)
+# CatOauth OIDC Node.js Demo
 
-一个基于 Node.js 原生 `http` 模块实现的标准 OpenID Connect (OIDC) 协议用户登录示例，无需任何第三方依赖（Node.js 18+ 内置 `fetch`）。主要用于对接 [CatOauth](https://oauth.lwcat.cn/)，也可对接其他符合标准 OIDC 协议的服务。
+基于 Node.js 原生 `http` 模块实现的 OpenID Connect (OIDC) / OAuth 2.0 登录示例，用于对接 [CatOauth](https://oauth.lwcat.cn)。零第三方依赖（Node.js 18+ 内置 `fetch`），内置 PKCE（S256）、state 校验、ID Token JWKS 验签与用户信息获取。
 
 ## 功能特性
 
-- ✅ 标准 OIDC 授权码流程
-- ✅ PKCE（S256）生成与校验
-- ✅ CSRF 防护（state 参数验证）
-- ✅ 公共客户端模式（无 client_secret）
-- ✅ 获取 Access Token 与 ID Token
-- ✅ 按 JWKS 校验 ID Token 签名（RS256，校验 iss / aud / exp）
-- ✅ 获取 `/oidc/userinfo` 与 `/api/me` 用户信息
-- ✅ 完整的登录 / 注销流程
-- ✅ 零第三方依赖
+- 标准 OIDC 授权码流程（Authorization Code）
+- PKCE（S256）生成与校验
+- CSRF 防护（state 参数校验）
+- 公共客户端模式（无 client_secret）
+- 授权码换 Access Token / ID Token
+- 按 JWKS 校验 ID Token 签名（RS256，校验 iss / aud / exp）
+- 获取 `/oidc/userinfo` 与 `/api/me` 用户信息
+- 登录 / 退出完整流程
+- 零第三方依赖
 
 ## 文件结构
 
 ```
 CatOauth-OIDC-nodejs-Demo/
 ├── nodejs_demo.js   # 示例主程序（OAuth 客户端封装 + HTTP 演示服务）
-├── README.md        # 说明文档
-└── LICENSE          # MIT License
+├── README.md
+└── LICENSE
 ```
 
-## 快速开始
-
-### 1. 环境要求
+## 环境要求
 
 - Node.js 18 或更高版本（需要内置 `fetch`）
 
-### 2. 配置环境变量
+## 快速开始
 
-```bash
+### 1. 配置环境变量
+
+```powershell
 # Windows PowerShell
 $env:CATOAUTH_CLIENT_ID="your-client-id"
 $env:CATOAUTH_REDIRECT_URI="http://127.0.0.1:8000/callback"
@@ -39,20 +39,46 @@ $env:PORT="8000"
 # 可选
 $env:CATOAUTH_ISSUER="https://oauth.lwcat.cn"
 $env:CATOAUTH_SCOPE="openid profile email username avatar"
+```
 
+```bash
 # Linux / macOS
 export CATOAUTH_CLIENT_ID=your-client-id
 export CATOAUTH_REDIRECT_URI=http://127.0.0.1:8000/callback
 export PORT=8000
 ```
 
-### 3. 启动
+### 2. 启动
 
 ```bash
 node nodejs_demo.js
 ```
 
 浏览器访问 `http://127.0.0.1:8000/`，点击「使用 CatOauth 登录」。
+
+## 授权流程
+
+```
+浏览器             本示例(Node.js)                CatOauth
+  |  访问 /login        |                           |
+  |-------------------->|  生成 state + PKCE        |
+  |  302 到授权页       |                           |
+  |<--------------------|                           |
+  |  登录 / 同意授权                                 |
+  |----------------------------------------------->|
+  |  302 回 /callback?code=...&state=...            |
+  |<-----------------------------------------------|
+  |                     |  校验 state               |
+  |                     |  POST /oauth/token       |
+  |                     |  (code + verifier)       |
+  |                     |-------------------------->|
+  |                     |  access_token/id_token    |
+  |                     |<--------------------------|
+  |                     |  GET /oidc/userinfo      |
+  |                     |  GET /api/me             |
+  |  展示用户信息        |<--------------------------|
+  |<--------------------|                           |
+```
 
 ## 配置项
 
@@ -72,14 +98,67 @@ node nodejs_demo.js
 | `/oauth/token` | 令牌端点（公共客户端，表单需带 client_id 与 code_verifier） |
 | `/oidc/userinfo` | OIDC 标准用户信息（sub / name / preferred_username / picture / email） |
 | `/api/me` | CatOauth 自有用户信息（id / username / nickname / email / avatar） |
+| `/.well-known/openid-configuration` | OIDC Discovery 文档 |
 | `/.well-known/jwks.json` | JWKS 公钥集，用于校验 ID Token |
 
-## 对接说明
+## ID Token 校验
 
-- CatOauth 当前为公共客户端模型：无 `client_secret`，令牌请求需在表单中带 `client_id`。
-- 建议始终使用 PKCE（S256）；被标记 `force_pkce=1` 的客户端会强制校验。
-- CatOauth 开启 `enforce` 灰度后，`client_id` 需在 `oauth_clients` 表登记，且 `redirect_uri` 必须与登记值完全一致。
-- 示例中的 session 使用进程内 `Map`，仅用于演示；生产环境请替换为 Redis 等共享存储。
+`CatOAuthClient.verifyIdToken(idToken)` 已实现完整校验：
+
+1. 从 `/.well-known/jwks.json` 获取公钥，按 header 中的 `kid` 匹配
+2. 使用 `crypto.verify('RSA-SHA256', ...)` 验证签名
+3. 校验 `iss`、`aud`、`exp`
+
+在 `callback` 中取消注释即可启用：
+
+```js
+session.idClaims = await oauth.verifyIdToken(token.id_token);
+```
+
+## 用户信息示例
+
+```json
+{
+  "userinfo": {
+    "sub": "8633400CE86D034AA6785C77D728B2F4",
+    "name": "云猫",
+    "preferred_username": "3522934828",
+    "email": "3522934828@qq.com",
+    "email_verified": 1,
+    "picture": "https://oauth.lwcat.cn/uploads/xxx.jpg"
+  },
+  "api_me": {
+    "id": "8633400CE86D034AA6785C77D728B2F4",
+    "username": "3522934828",
+    "nickname": "云猫",
+    "email": "3522934828@qq.com",
+    "avatar": "https://oauth.lwcat.cn/uploads/xxx.jpg"
+  }
+}
+```
+
+## 常见问题
+
+### 1. 需要 client_secret 吗？
+
+不需要。CatOauth 当前为公共客户端模型（`token_endpoint_auth_method=none`），令牌请求在表单中带 `client_id` 即可。
+
+### 2. 开启 enforce 灰度后登录失败
+
+CatOauth 的 `OAUTH_ENFORCE_MODE=enforce` 会严格校验：
+
+- `client_id` 必须在 `oauth_clients` 表登记且处于启用状态
+- `redirect_uri` 必须与登记值完全一致（含协议、端口、路径、末尾斜杠）
+
+请先在 CatOauth 后台或数据库完成登记。
+
+### 3. 如何强制 PKCE？
+
+示例默认使用 PKCE。当客户端被标记 `force_pkce=1` 时，授权请求缺少 `code_challenge` 或令牌请求校验失败会被拒绝。
+
+### 4. session 为什么存在内存里？
+
+示例使用进程内 `Map` 存储 session，仅用于演示。生产环境请替换为 Redis 等共享存储，并设置 `HttpOnly`、`Secure`、`SameSite` 等 Cookie 属性。
 
 ## 许可证
 
