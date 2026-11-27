@@ -5,14 +5,17 @@
  * 运行：
  *   set CATOAUTH_CLIENT_ID=demo
  *   set CATOAUTH_REDIRECT_URI=http://127.0.0.1:8000/callback
+ *   set CATOAUTH_CLIENT_SECRET=your-client-secret   # 可选，服务端配置了密钥时必填
  *   node nodejs_demo.js
  *
  * 对接须知（CatOauth 当前策略）：
- * 1. 公共客户端：无 client_secret，令牌请求表单里必须带 client_id。
- * 2. 灰度 enforce 开启后，client_id 必须已在 oauth_clients 表登记，
+ * 1. 公共客户端：未配置 client_secret，令牌请求表单里必须带 client_id。
+ * 2. 机密客户端：服务端为该 client_id 配置了密钥后，本示例需设置 CATOAUTH_CLIENT_SECRET，
+ *    默认使用 client_secret_basic（可设 CATOAUTH_TOKEN_AUTH_METHOD=client_secret_post）。
+ * 3. 灰度 enforce（正式）模式下，所有客户端都必须配置密钥、client_id 必须已登记，
  *    redirect_uri 与登记值必须完全一致。
- * 3. 推荐始终使用 PKCE（S256）；force_pkce=1 的客户端强制要求。
- * 4. scope：openid profile email username avatar
+ * 4. 推荐始终使用 PKCE（S256）；force_pkce=1 的客户端强制要求。
+ * 5. scope：openid profile email username avatar
  *    - /oidc/userinfo -> sub / name / preferred_username / picture / email / email_verified
  *    - /api/me        -> id / username / nickname / email / avatar
  */
@@ -23,16 +26,21 @@ const crypto = require('crypto');
 
 const ISSUER = (process.env.CATOAUTH_ISSUER || 'https://oauth.lwcat.cn').replace(/\/+$/, '');
 const CLIENT_ID = process.env.CATOAUTH_CLIENT_ID || 'demo';
+const CLIENT_SECRET = process.env.CATOAUTH_CLIENT_SECRET || null;
+const TOKEN_AUTH_METHOD = process.env.CATOAUTH_TOKEN_AUTH_METHOD || 'client_secret_basic';
 const REDIRECT_URI = process.env.CATOAUTH_REDIRECT_URI || 'http://127.0.0.1:8000/callback';
 const SCOPE = process.env.CATOAUTH_SCOPE || 'openid profile email username avatar';
 const PORT = Number(process.env.PORT || 8000);
 
 class CatOAuthClient {
-  constructor({ clientId, redirectUri, issuer = ISSUER, scope = SCOPE }) {
+  constructor({ clientId, clientSecret = null, redirectUri, issuer = ISSUER, scope = SCOPE,
+                tokenAuthMethod = TOKEN_AUTH_METHOD }) {
     this.clientId = clientId;
+    this.clientSecret = clientSecret || null;
     this.redirectUri = redirectUri;
     this.issuer = issuer.replace(/\/+$/, '');
     this.scope = scope;
+    this.tokenAuthMethod = tokenAuthMethod || 'client_secret_basic';
   }
 
   /** 生成 PKCE (code_verifier, code_challenge)，固定 S256 */
@@ -56,21 +64,33 @@ class CatOAuthClient {
     return `${this.issuer}/oauth/authorize?${params.toString()}`;
   }
 
-  /** 2. 授权码换令牌 */
+  /** 2. 授权码换令牌（公共客户端 / 机密客户端自动切换） */
   async exchangeCode(code, codeVerifier) {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       redirect_uri: this.redirectUri,
-      client_id: this.clientId, // 公共客户端必填
       code_verifier: codeVerifier,
     });
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+    };
+    if (this.clientSecret) {
+      if (this.tokenAuthMethod === 'client_secret_post') {
+        body.set('client_id', this.clientId);
+        body.set('client_secret', this.clientSecret);
+      } else {
+        // RFC 6749 §2.3.1：client_id / client_secret 先做 URL 编码再拼 Basic
+        const basic = `${encodeURIComponent(this.clientId)}:${encodeURIComponent(this.clientSecret)}`;
+        headers.Authorization = `Basic ${Buffer.from(basic).toString('base64')}`;
+      }
+    } else {
+      body.set('client_id', this.clientId); // 公共客户端必填
+    }
     const resp = await fetch(`${this.issuer}/oauth/token`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
+      headers,
       body: body.toString(),
     });
     const payload = await resp.json().catch(() => ({}));
@@ -144,9 +164,11 @@ class CatOAuthClient {
 // ----------------------------------------------------------------------
 const oauth = new CatOAuthClient({
   clientId: CLIENT_ID,
+  clientSecret: CLIENT_SECRET,
   redirectUri: REDIRECT_URI,
   issuer: ISSUER,
   scope: SCOPE,
+  tokenAuthMethod: TOKEN_AUTH_METHOD,
 });
 
 const sessions = new Map(); // sid -> { state, verifier, accessToken, idToken }
@@ -259,7 +281,8 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, '127.0.0.1', () => {
-    console.log(`CatOauth Node.js demo: http://127.0.0.1:${PORT}/  (redirect_uri=${REDIRECT_URI})`);
+    const authMode = CLIENT_SECRET ? TOKEN_AUTH_METHOD : 'none (public client)';
+    console.log(`CatOauth Node.js demo: http://127.0.0.1:${PORT}/  (redirect_uri=${REDIRECT_URI}, auth=${authMode})`);
   });
 }
 
